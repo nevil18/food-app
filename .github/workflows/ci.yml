@@ -19,7 +19,7 @@ on:
       - 'eks-setup/**'
       - 'terraform/**'
       - 'argocd/**'
-      - 'monitoring/**' 
+      - 'monitoring/**'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
