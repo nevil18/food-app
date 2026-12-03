@@ -1,0 +1,47 @@
+apiVersion: elasticsearch.k8s.elastic.co/v1
+kind: Elasticsearch
+
+metadata:
+  name: elasticsearch
+  namespace: elastic-system
+
+spec:
+  version: 9.4.1
+
+  nodeSets:
+    - name: default
+      count: 1
+
+      config:
+        node.roles:
+          - master
+          - data
+          - ingest
+
+      podTemplate:
+        spec:
+          containers:
+            - name: elasticsearch
+
+              resources:
+                requests:
+                  cpu: "500m"
+                  memory: "2Gi"
+
+                limits:
+                  cpu: "1"
+                  memory: "2Gi"
+
+      volumeClaimTemplates:
+        - metadata:
+            name: elasticsearch-data
+
+          spec:
+            accessModes:
+              - ReadWriteOnce
+
+            storageClassName: elastic-ebs
+
+            resources:
+              requests:
+                storage: 20Gi

@@ -1,0 +1,205 @@
+---
+# Sets up the Elastic Stack (ECK) with a Kibana ingress and prints the login at the end.
+# Run from the elastic-stack folder:
+#   ansible-playbook elastic_playbook.yml
+#
+# Requires:
+#   ansible-galaxy collection install kubernetes.core
+#   pip install kubernetes
+#   dig and curl installed on the machine running the playbook (dnsutils / curl)
+#
+# Assumes ingress-nginx and cert-manager (ClusterIssuer letsencrypt-prod) are already installed.
+
+- name: Setup Elastic Stack (ECK) with Kibana ingress
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars:
+    namespace: elastic-system
+    install_operator: true            # set false if the ECK operator is already installed
+    kibana_host: kibana.nevilanghan.me
+    es_name: elasticsearch            # metadata.name of the Elasticsearch resource
+    kibana_name: kibana               # metadata.name of the Kibana resource
+    kibana_cert_secret: kibana-tls    # TLS secret created by cert-manager for the ingress
+    ingress_namespace: ingress-nginx
+    ingress_service: ingress-nginx-controller
+    set_cross_zone: true              # EKS Auto Mode NLB: make every NLB IP forward to the ingress pod
+    wait_for_dns: true                # wait until kibana_host points at the new load balancer
+
+  tasks:
+    # ---------- Elastic operator, Elasticsearch, Kibana, Filebeat ----------
+    - name: Create namespace
+      kubernetes.core.k8s:
+        state: present
+        src: "{{ playbook_dir }}/namespace.yml"
+
+    - name: Add Elastic Helm repo
+      kubernetes.core.helm_repository:
+        name: elastic
+        repo_url: https://helm.elastic.co
+      when: install_operator
+
+    - name: Install ECK operator
+      kubernetes.core.helm:
+        name: elastic-operator
+        chart_ref: elastic/eck-operator
+        release_namespace: "{{ namespace }}"
+        create_namespace: true
+        wait: true
+        wait_timeout: 5m
+      when: install_operator
+
+    - name: Create storage class
+      kubernetes.core.k8s:
+        state: present
+        src: "{{ playbook_dir }}/elastic_storageClass.yml"
+
+    - name: Deploy Elasticsearch
+      kubernetes.core.k8s:
+        state: present
+        src: "{{ playbook_dir }}/elasticsearch.yml"
+
+    - name: Wait for Elasticsearch to be Ready
+      kubernetes.core.k8s_info:
+        api_version: elasticsearch.k8s.elastic.co/v1
+        kind: Elasticsearch
+        name: "{{ es_name }}"
+        namespace: "{{ namespace }}"
+      register: es_status
+      until: >-
+        es_status.resources | length > 0 and
+        (es_status.resources[0].status.phase | default('')) == 'Ready'
+      retries: 40
+      delay: 15
+
+    - name: Deploy Kibana
+      kubernetes.core.k8s:
+        state: present
+        src: "{{ playbook_dir }}/kibana.yml"
+
+    - name: Deploy Filebeat
+      kubernetes.core.k8s:
+        state: present
+        src: "{{ playbook_dir }}/filebeat.yml"
+
+    # ---------- Load balancer, DNS, ingress, certificate ----------
+    - name: Wait for the ingress-nginx load balancer hostname
+      kubernetes.core.k8s_info:
+        api_version: v1
+        kind: Service
+        name: "{{ ingress_service }}"
+        namespace: "{{ ingress_namespace }}"
+      register: nginx_svc
+      until: >-
+        nginx_svc.resources | length > 0 and
+        (nginx_svc.resources[0].status.loadBalancer.ingress | default([])) | length > 0
+      retries: 30
+      delay: 10
+
+    - name: Set load balancer hostname fact
+      ansible.builtin.set_fact:
+        lb_host: "{{ nginx_svc.resources[0].status.loadBalancer.ingress[0].hostname }}"
+
+    - name: Enable cross-zone load balancing on the ingress-nginx NLB
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: v1
+          kind: Service
+          metadata:
+            name: "{{ ingress_service }}"
+            namespace: "{{ ingress_namespace }}"
+            annotations:
+              service.beta.kubernetes.io/aws-load-balancer-attributes: load_balancing.cross_zone.enabled=true
+      when: set_cross_zone
+
+    - name: Wait until every load balancer IP answers on port 80
+      ansible.builtin.shell: |
+        ok=1
+        for ip in $(dig +short {{ lb_host }} A); do
+          code=$(curl -s -o /dev/null -m 5 -w '%{http_code}' --resolve {{ kibana_host }}:80:$ip http://{{ kibana_host }}/ || true)
+          if [ "$code" = "000" ]; then ok=0; fi
+        done
+        [ "$ok" -eq 1 ]
+      args:
+        executable: /bin/bash
+      register: lb_check
+      until: lb_check.rc == 0
+      retries: 30
+      delay: 20
+      changed_when: false
+
+    - name: Wait until DNS for Kibana points at the load balancer
+      ansible.builtin.shell: |
+        dns=$(dig @8.8.8.8 +short {{ kibana_host }} A)
+        for ip in $(dig +short {{ lb_host }} A); do
+          echo "$dns" | grep -qx "$ip" && exit 0
+        done
+        exit 1
+      args:
+        executable: /bin/bash
+      register: dns_check
+      until: dns_check.rc == 0
+      retries: 30
+      delay: 20
+      changed_when: false
+      when: wait_for_dns
+
+    - name: Create Kibana ingress
+      kubernetes.core.k8s:
+        state: present
+        src: "{{ playbook_dir }}/elastic_ingress.yml"
+
+    - name: Wait for the Kibana TLS certificate to be Ready
+      kubernetes.core.k8s_info:
+        api_version: cert-manager.io/v1
+        kind: Certificate
+        name: "{{ kibana_cert_secret }}"
+        namespace: "{{ namespace }}"
+      register: cert_status
+      until: >-
+        cert_status.resources | length > 0 and
+        (cert_status.resources[0].status.conditions | default([])
+         | selectattr('type', 'equalto', 'Ready')
+         | map(attribute='status') | list) == ['True']
+      retries: 30
+      delay: 20
+
+    - name: Wait for Kibana to be green
+      kubernetes.core.k8s_info:
+        api_version: kibana.k8s.elastic.co/v1
+        kind: Kibana
+        name: "{{ kibana_name }}"
+        namespace: "{{ namespace }}"
+      register: kibana_status
+      until: >-
+        kibana_status.resources | length > 0 and
+        (kibana_status.resources[0].status.health | default('')) == 'green'
+      retries: 30
+      delay: 20
+
+    # ---------- Login details ----------
+    - name: Read the elastic user secret
+      kubernetes.core.k8s_info:
+        api_version: v1
+        kind: Secret
+        name: "{{ es_name }}-es-elastic-user"
+        namespace: "{{ namespace }}"
+      register: elastic_secret
+      until: elastic_secret.resources | length > 0
+      retries: 10
+      delay: 5
+
+    - name: Set Kibana login facts
+      ansible.builtin.set_fact:
+        kibana_username: elastic
+        kibana_password: "{{ elastic_secret.resources[0].data.elastic | b64decode }}"
+      no_log: true
+
+    - name: Show Kibana URL and login
+      ansible.builtin.debug:
+        msg:
+          - "Kibana URL : https://{{ kibana_host }}"
+          - "Username   : {{ kibana_username }}"
+          - "Password   : {{ kibana_password }}"

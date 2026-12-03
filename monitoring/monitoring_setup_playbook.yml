@@ -241,50 +241,12 @@
       no_log: true
       tags: [show_summary]
 
-    # ─── Steps 8 and 9: Port-forwards (restart automatically) ──
-    # pgrep runs as its own command (not inside a shell string), otherwise
-    # it would match its own command line and always report "running".
-    - name: Check Grafana port-forward
-      ansible.builtin.command: pgrep -f "kubectl port-forward.*stable-grafana"
-      register: pf_grafana
-      changed_when: false
-      failed_when: false
-
-    - name: Start Grafana port-forward
-      ansible.builtin.shell: |
-        setsid nohup bash -c 'while true; do kubectl port-forward svc/stable-grafana -n prometheus 3000:80 --address 0.0.0.0; sleep 2; done' \
-          > /tmp/grafana-port-forward.log 2>&1 < /dev/null &
-      when: pf_grafana.rc != 0
-
-    - name: Check Prometheus port-forward
-      ansible.builtin.command: pgrep -f "kubectl port-forward.*stable-kube-prometheus-sta-prometheus"
-      register: pf_prom
-      changed_when: false
-      failed_when: false
-
-    - name: Start Prometheus port-forward
-      ansible.builtin.shell: |
-        setsid nohup bash -c 'while true; do kubectl port-forward svc/stable-kube-prometheus-sta-prometheus -n prometheus 9090:9090 --address 0.0.0.0; sleep 2; done' \
-          > /tmp/prometheus-port-forward.log 2>&1 < /dev/null &
-      when: pf_prom.rc != 0
-
-    # ─── Step 10: Public IP of THIS server (the master node) ──
-    # The port-forwards listen on this server, so this is the address
-    # you open in the browser. The pods themselves only have private IPs.
-    - name: Get server public IP
-      ansible.builtin.command: curl -s --max-time 5 ifconfig.me
-      register: public_ip
-      changed_when: false
-      failed_when: false
-      tags: [show_summary]
-
+    # ─── Step 8: print summary ──
     - name: Summary
       ansible.builtin.debug:
         msg:
           - "Grafana (HTTPS)    : https://grafana.nevilanghan.me"
           - "Prometheus (HTTPS) : https://prometheus.nevilanghan.me  (no login, consider removing or protecting it)"
-          - "Grafana (forward)  : http://{{ public_ip.stdout | default('<MASTER_PUBLIC_IP>', true) }}:3000"
-          - "Prometheus (forward): http://{{ public_ip.stdout | default('<MASTER_PUBLIC_IP>', true) }}:9090"
           - "Username   : admin"
           - "Password   : {{ grafana_password | default('(not found)') }}"
           - "Allow ports 3000 and 9090 in the server Security Group (your IP only)."

@@ -10,6 +10,7 @@ on:
       - 'terraform/**'
       - 'argocd/**'
       - 'monitoring/**'
+      - 'elastic-stack/**'
 
   pull_request:
     branches:
