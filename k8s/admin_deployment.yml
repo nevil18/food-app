@@ -13,11 +13,11 @@ spec:
       labels:
         app: admin
       annotations:
-        ci.github.com/revision: 01ad7669ffb537db9bb8b39e3619fae525bdec48
+        ci.github.com/revision: 6ff794102c03e9f9295635d73f47f72458a65308
     spec:
       containers:
         - name: admin
-          image: 841702866815.dkr.ecr.ap-south-1.amazonaws.com/food-delivery-admin:01ad7669ffb537db9bb8b39e3619fae525bdec48
+          image: 841702866815.dkr.ecr.ap-south-1.amazonaws.com/food-delivery-admin:6ff794102c03e9f9295635d73f47f72458a65308
           imagePullPolicy: Always
           ports:
             - containerPort: 80
